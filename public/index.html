@@ -609,7 +609,19 @@
     .p-name { font-size: 13px; font-weight: 500; flex: 1; }
     .p-you { font-size: 10px; color: var(--muted); }
 
-    @media (max-width: 640px) {
+    /* Recording */
+    .ctrl.recording { background: rgba(240,80,110,0.2); color: var(--red); animation: recPulse 1.5s infinite; }
+    @keyframes recPulse { 0%,100% { box-shadow: 0 0 0 0 rgba(240,80,110,0.4) } 50% { box-shadow: 0 0 0 8px rgba(240,80,110,0) } }
+
+    /* Recording */
+    .ctrl.recording { background: rgba(240,80,110,0.2); color: var(--red); animation: recPulse 1.5s infinite; }
+    .ctrl.rec-disabled { background: var(--surface2) !important; color: var(--muted) !important; cursor: not-allowed !important; opacity: 0.5; }
+    @keyframes recPulse { 0%,100% { box-shadow: 0 0 0 0 rgba(240,80,110,0.4) } 50% { box-shadow: 0 0 0 8px rgba(240,80,110,0) } }
+    .rec-indicator { display:none; align-items:center; gap:6px; font-size:12px; color:var(--red); }
+    .rec-indicator.show { display:flex; }
+    .rec-dot { width:8px; height:8px; border-radius:50%; background:var(--red); animation:recPulse 1.5s infinite; }
+
+        @media (max-width: 640px) {
       .lobby-wrap { flex-direction: column; gap: 32px; }
       .lobby-hero { display: none; }
       .lobby-card { width: 100%; }
@@ -645,23 +657,27 @@
     </div>
 
     <div class="lobby-card">
-      <div class="card-title">Join a call</div>
-
-      <div class="field">
-        <div class="field-label">Your name</div>
-        <input id="inp-name" type="text" placeholder="Enter your name" maxlength="24" />
+      <div id="lobby-create" style="display:none">
+        <div class="card-title">Start a meeting</div>
+        <div class="field">
+          <div class="field-label">Your name</div>
+          <input id="inp-name-create" type="text" placeholder="Enter your name" maxlength="24" />
+        </div>
+        <button class="btn btn-primary" onclick="createRoom()">✨ &nbsp;Create new room</button>
       </div>
 
-      <button class="btn btn-primary" onclick="createRoom()">✨ &nbsp;Create new room</button>
-
-      <div class="divider">or join existing room</div>
-
-      <div class="field">
-        <div class="field-label">Room name</div>
-        <input id="inp-room" type="text" placeholder="e.g. team-standup" />
+      <div id="lobby-join" style="display:none">
+        <div class="card-title">Join meeting</div>
+        <div class="field">
+          <div class="field-label">Room</div>
+          <div style="background:var(--surface2);border:1px solid var(--border);border-radius:9px;padding:11px 14px;font-size:14px;color:var(--muted);font-family:'Syne',monospace" id="join-room-badge">—</div>
+        </div>
+        <div class="field">
+          <div class="field-label">Your name</div>
+          <input id="inp-name-join" type="text" placeholder="Enter your name" maxlength="24" />
+        </div>
+        <button class="btn btn-primary" onclick="joinRoom()">→ &nbsp;Join room</button>
       </div>
-
-      <button class="btn btn-outline" onclick="joinRoom()">→ &nbsp;Join room</button>
     </div>
   </div>
 </div>
@@ -677,6 +693,7 @@
     <div class="room-meta">
       <div class="status-dot"></div>
       <div class="room-badge" id="room-name-badge" onclick="copyRoomName()">—</div>
+      <div class="rec-indicator" id="rec-indicator"><div class="rec-dot"></div><span>REC</span></div>
     </div>
 
     <div class="header-actions">
@@ -713,7 +730,13 @@
     <button class="ctrl" id="screen-ctrl" onclick="toggleScreen()">
       🖥️ <span class="ctrl-tip">Share screen</span>
     </button>
-    <button class="ctrl danger" onclick="leaveRoom()">
+    <button class="ctrl" id="rec-ctrl" onclick="toggleRecording()">
+      ⏺️ <span class="ctrl-tip">Start recording</span>
+    </button>
+    <button class="ctrl" id="rec-ctrl" onclick="toggleRecording()">
+      ⏺️ <span class="ctrl-tip">Start recording</span>
+    </button>
+    <button class="ctrl danger" onclick="leaveRoom()"></button>
       📵 <span class="ctrl-tip">Leave</span>
     </button>
   </div>
@@ -735,6 +758,9 @@ let camEnabled = true;
 let screenShareTrack = null;
 let chatOpen = false;
 let participantsOpen = false;
+let isRecording = false;
+let recordingStartedBy = null;  // who started the current recording
+let amICreator = false;         // am I the room creator (organizer)?
 
 // ── UTILS ──────────────────────────────────────────
 function notif(msg) {
@@ -761,19 +787,34 @@ function setConnStatus(show, text='') {
 
 // ── LOBBY ──────────────────────────────────────────
 async function createRoom() {
-  const name = document.getElementById('inp-name').value.trim();
+  const name = document.getElementById('inp-name-create').value.trim();
   if (!name) { notif('⚠️ Enter your name'); return; }
   const roomName = generateRoomName();
+
+  // Build invite link using current origin so it works on localhost, ngrok, and production
+  const inviteLink = `${window.location.origin}?room=${roomName}`;
+
+  // Copy invite link to clipboard
+  try {
+    await navigator.clipboard.writeText(inviteLink);
+    notif('🔗 Invite link copied to clipboard!');
+  } catch (e) {
+    notif(`🔗 Share this link: ${inviteLink}`);
+  }
+
   await enterRoom(name, roomName);
 }
 
 async function joinRoom() {
-  const name = document.getElementById('inp-name').value.trim();
-  const roomName = document.getElementById('inp-room').value.trim();
+  const name = document.getElementById('inp-name-join').value.trim();
+  const roomName = currentJoinRoomName;
   if (!name) { notif('⚠️ Enter your name'); return; }
-  if (!roomName) { notif('⚠️ Enter a room name'); return; }
+  if (!roomName) { notif('⚠️ No room specified'); return; }
   await enterRoom(name, roomName);
 }
+
+// Stores the room name from the URL ?room= param
+let currentJoinRoomName = '';
 
 // ── ENTER ROOM ─────────────────────────────────────
 async function enterRoom(name, roomName) {
@@ -794,6 +835,7 @@ async function enterRoom(name, roomName) {
     if (!res.ok) throw new Error(data.error || 'Token error');
     token = data.token;
     wsUrl  = data.url;
+    amICreator = data.isCreator || false;
   } catch (err) {
     setConnStatus(false);
     notif('❌ Server error: ' + err.message);
@@ -837,6 +879,9 @@ async function enterRoom(name, roomName) {
   // 6. Render local participant
   renderLocalParticipant();
   renderParticipantsList();
+
+  // 7. Sync recording button state (in case recording already active when we joined)
+  await syncRecordingState(roomName);
 }
 
 // ── ROOM EVENTS ────────────────────────────────────
@@ -892,6 +937,16 @@ function registerRoomEvents() {
     const msg = JSON.parse(decoder.decode(payload));
     if (msg.type === 'chat') {
       addChatMessage(participant?.identity || 'Unknown', msg.text, false);
+    }
+    if (msg.type === 'recording_state') {
+      isRecording = msg.active;
+      recordingStartedBy = msg.startedBy;
+      updateRecordingButton();
+      if (msg.active) {
+        notif('🔴 Recording started by ' + msg.startedBy);
+      } else {
+        notif('⏹️ Recording stopped');
+      }
     }
   });
 
@@ -1093,6 +1148,9 @@ async function leaveRoom() {
 }
 
 function handleLeave() {
+  isRecording = false;
+  document.getElementById('rec-ctrl').classList.remove('recording');
+  document.getElementById('rec-ctrl').innerHTML = '⏺️ <span class="ctrl-tip">Start recording</span>';
   document.getElementById('video-grid').innerHTML = '';
   document.getElementById('chat-messages').innerHTML = '';
   document.getElementById('participants-list').innerHTML = '';
@@ -1102,6 +1160,8 @@ function handleLeave() {
   room = null;
   micEnabled = true; camEnabled = true; screenShareTrack = null;
   chatOpen = false; participantsOpen = false;
+  isRecording = false; recordingStartedBy = null; amICreator = false;
+  updateRecordingButton();
 
   // Reset button states
   const mic = document.getElementById('mic-ctrl');
@@ -1176,17 +1236,177 @@ function escHtml(s) {
   return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 }
 
+// ── RECORDING ──────────────────────────────────────
+
+/**
+ * Updates the record button for everyone based on current state:
+ * - Not recording + I am creator       → grey ⏺️, clickable
+ * - Not recording + I am NOT creator   → button hidden
+ * - Recording + I started it           → red pulsing ⏹️, clickable
+ * - Recording + someone else started   → red pulsing ⏺️, disabled
+ */
+function updateRecordingButton() {
+  const btn = document.getElementById('rec-ctrl');
+  const indicator = document.getElementById('rec-indicator');
+  if (!btn) return;
+
+  if (!isRecording) {
+    btn.classList.remove('recording', 'rec-disabled');
+    btn.disabled = false;
+    btn.innerHTML = '⏺️ <span class="ctrl-tip">Start recording</span>';
+    // Only show button to creator
+    btn.style.display = amICreator ? '' : 'none';
+    indicator.classList.remove('show');
+  } else {
+    btn.style.display = '';
+    indicator.classList.add('show');
+
+    if (recordingStartedBy === myIdentity) {
+      // I started it — I can stop it
+      btn.classList.add('recording');
+      btn.classList.remove('rec-disabled');
+      btn.disabled = false;
+      btn.innerHTML = '⏹️ <span class="ctrl-tip">Stop recording</span>';
+    } else {
+      // Someone else started — show indicator only, hide button for non-creators
+      btn.style.display = 'none';
+    }
+  }
+}
+
+/**
+ * Broadcasts recording state change via LiveKit data message
+ * so all participants sync instantly without polling.
+ */
+function broadcastRecordingState(active, startedBy) {
+  if (!room) return;
+  const encoder = new TextEncoder();
+  const payload = encoder.encode(JSON.stringify({ type: 'recording_state', active, startedBy }));
+  room.localParticipant.publishData(payload, { reliable: true });
+}
+
+/**
+ * On join — check if recording is already active and sync button state.
+ */
+async function syncRecordingState(roomName) {
+  try {
+    const res = await fetch(`/api/recording/room/${roomName}`);
+    const data = await res.json();
+    if (data.active) {
+      isRecording = true;
+      recordingStartedBy = data.startedBy;
+      updateRecordingButton();
+      notif(`🔴 Recording in progress (started by ${data.startedBy})`);
+    } else {
+      updateRecordingButton();
+    }
+  } catch (err) {
+    console.warn('Could not sync recording state:', err.message);
+  }
+}
+
+/**
+ * Main toggle — start or stop recording.
+ * Only the room creator (organizer) can start.
+ * Only the person who started can stop.
+ */
+async function toggleRecording() {
+  if (!room || !currentRoomName) return;
+  const btn = document.getElementById('rec-ctrl');
+
+  if (!isRecording) {
+    // ── START ──
+    btn.disabled = true;
+    notif('⏳ Starting recording…');
+    try {
+      const res = await fetch('/api/recording/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roomName: currentRoomName, startedBy: myIdentity }),
+      });
+      const data = await res.json();
+
+      if (res.status === 409) {
+        isRecording = true;
+        recordingStartedBy = data.startedBy;
+        updateRecordingButton();
+        notif(`⚠️ Recording already active (started by ${data.startedBy})`);
+        return;
+      }
+      if (res.status === 403) {
+        notif(`⚠️ Only the meeting organizer can start recording`);
+        btn.disabled = false;
+        return;
+      }
+      if (!res.ok) throw new Error(data.error || 'Failed to start');
+
+      isRecording = true;
+      recordingStartedBy = myIdentity;
+      updateRecordingButton();
+      notif(`🔴 Recording started — ${data.started.length} track(s)`);
+      broadcastRecordingState(true, myIdentity);
+
+    } catch (err) {
+      notif('❌ Recording error: ' + err.message);
+      btn.disabled = false;
+    }
+
+  } else {
+    // ── STOP ──
+    btn.disabled = true;
+    notif('⏳ Stopping recording…');
+    try {
+      const res = await fetch('/api/recording/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ roomName: currentRoomName, requestedBy: myIdentity }),
+      });
+      const data = await res.json();
+
+      if (res.status === 403) {
+        notif(`⚠️ Only ${data.startedBy} can stop this recording`);
+        btn.disabled = false;
+        return;
+      }
+      if (!res.ok) throw new Error(data.error || 'Failed to stop');
+
+      isRecording = false;
+      recordingStartedBy = null;
+      updateRecordingButton();
+      notif('⏹️ Recording stopped — files uploading to S3');
+      broadcastRecordingState(false, null);
+
+    } catch (err) {
+      notif('❌ Recording error: ' + err.message);
+      btn.disabled = false;
+    }
+  }
+}
+
 // ── COPY ROOM NAME ─────────────────────────────────
 function copyRoomName() {
   if (!currentRoomName) return;
-  navigator.clipboard.writeText(currentRoomName).then(() => notif('📋 Room name copied!'));
+  const inviteLink = `${window.location.origin}?room=${currentRoomName}`;
+  navigator.clipboard.writeText(inviteLink).then(() => notif('🔗 Invite link copied!'));
 }
 
-// ── URL PARAMS ─────────────────────────────────────
+// ── LOBBY INIT ─────────────────────────────────────
+// On load: show create view OR join view depending on ?room= param
 window.addEventListener('DOMContentLoaded', () => {
   const params = new URLSearchParams(location.search);
   const r = params.get('room');
-  if (r) document.getElementById('inp-room').value = r;
+
+  if (r) {
+    // Joiner — came via invite link
+    currentJoinRoomName = r;
+    document.getElementById('lobby-join').style.display = 'block';
+    document.getElementById('join-room-badge').textContent = `🔗 ${r}`;
+    document.getElementById('inp-name-join').focus();
+  } else {
+    // Creator — fresh visit
+    document.getElementById('lobby-create').style.display = 'block';
+    document.getElementById('inp-name-create').focus();
+  }
 });
 </script>
 </body>
